@@ -1,0 +1,17 @@
+Cairnex
+Copyright 2026 The Cairnex Authors
+
+This product includes software developed by The Cairnex Authors
+(https://github.com/cairnex).
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+Third-party software:
+This product depends on open source components that are distributed under
+their own licenses. A full list is generated from Cargo.lock by
+`cargo deny list` (or `cargo about`) and must be included with each release.
+Any NOTICE text required by those components' licenses is reproduced below.
+
+(No third-party NOTICE entries yet. Iteration 1 adds dependencies such as
+Apache Arrow, Parquet and DataFusion, which are Apache-2.0 and carry their own
+NOTICE files; copy their required notices here before the first release.)

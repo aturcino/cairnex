@@ -1,0 +1,19 @@
+[package]
+name = "cairnex"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Lightweight, fast, open source observability. Five minutes to first data."
+publish = false
+
+# Iteration 0 intentionally has no dependencies.
+# Iteration 1 adds them with `cargo add` so versions resolve to the latest:
+#   tokio, axum, tonic, prost, opentelemetry-proto, arrow, parquet, datafusion
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
