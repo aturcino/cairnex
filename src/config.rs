@@ -1,0 +1,216 @@
+//! Command-line configuration. Hand-rolled to avoid a CLI framework dependency.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub const HELP: &str = "\
+cairnex - lightweight, open source observability
+
+USAGE:
+    cairnex [OPTIONS]
+
+OPTIONS:
+    --listen <addr>            HTTP address: OTLP/HTTP, query API, UI [127.0.0.1:4318]
+    --grpc-listen <addr>       OTLP/gRPC address                      [127.0.0.1:4317]
+    --data-dir <path>          Data directory                         [./data]
+    --api-key <key>            Require this API key (or set CAIRNEX_API_KEY)
+    --retention <dur>          Keep data this long, e.g. 30s, 10m, 7d [7d]
+    --max-disk <size>          Refuse new data above this, e.g. 10GB  [10GB]
+    --max-inflight <size>      Memory cap for in-flight ingest        [64MB]
+    --query-memory <size>      Memory cap per query                   [128MB]
+    --query-max-rows <n>       Max rows per query page                [10000]
+    --flush-interval <dur>     WAL fsync window (max data loss)       [1s]
+    --segment-rows <n>         Roll a segment after this many records [50000]
+    --segment-interval <dur>   ...or after this long                  [60s]
+    -h, --help                 Print this help
+    -V, --version              Print the version
+
+Binding to a non-loopback address requires an API key.
+";
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub http_addr: SocketAddr,
+    pub grpc_addr: SocketAddr,
+    pub data_dir: PathBuf,
+    pub api_key: Option<String>,
+    pub retention: Duration,
+    pub max_disk_bytes: u64,
+    pub max_inflight_bytes: usize,
+    pub query_memory_bytes: usize,
+    pub query_max_rows: usize,
+    pub flush_interval: Duration,
+    pub segment_rows: usize,
+    pub segment_interval: Duration,
+}
+
+#[derive(Debug)]
+pub enum Parsed {
+    Run(Box<Config>),
+    Help,
+    Version,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            http_addr: "127.0.0.1:4318".parse().expect("valid default"),
+            grpc_addr: "127.0.0.1:4317".parse().expect("valid default"),
+            data_dir: PathBuf::from("./data"),
+            api_key: None,
+            retention: Duration::from_secs(7 * 86_400),
+            max_disk_bytes: 10 << 30,
+            max_inflight_bytes: 64 << 20,
+            query_memory_bytes: 128 << 20,
+            query_max_rows: 10_000,
+            flush_interval: Duration::from_secs(1),
+            segment_rows: 50_000,
+            segment_interval: Duration::from_secs(60),
+        }
+    }
+}
+
+pub fn parse_duration(s: &str) -> Result<Duration, String> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let n: u64 = num.parse().map_err(|_| format!("invalid duration '{s}'"))?;
+    let mult = match unit {
+        "s" | "" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => return Err(format!("invalid duration unit in '{s}' (use s, m, h, d)")),
+    };
+    Ok(Duration::from_secs(n * mult))
+}
+
+pub fn parse_size(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let n: u64 = num.parse().map_err(|_| format!("invalid size '{s}'"))?;
+    let mult: u64 = match unit.to_ascii_uppercase().as_str() {
+        "" | "B" => 1,
+        "KB" | "K" => 1 << 10,
+        "MB" | "M" => 1 << 20,
+        "GB" | "G" => 1 << 30,
+        _ => return Err(format!("invalid size unit in '{s}' (use KB, MB, GB)")),
+    };
+    Ok(n * mult)
+}
+
+fn parse_addr(s: &str) -> Result<SocketAddr, String> {
+    s.parse()
+        .map_err(|_| format!("invalid address '{s}' (expected host:port, e.g. 127.0.0.1:4318)"))
+}
+
+impl Config {
+    /// Parse arguments (without the program name). `env_api_key` is the value
+    /// of `CAIRNEX_API_KEY`, used when `--api-key` is absent.
+    pub fn parse<I>(args: I, env_api_key: Option<String>) -> Result<Parsed, String>
+    where
+        I: IntoIterator<Item = String>,
+    {
+        let mut cfg = Config::default();
+        let mut args = args.into_iter();
+        while let Some(flag) = args.next() {
+            if flag == "-h" || flag == "--help" {
+                return Ok(Parsed::Help);
+            }
+            if flag == "-V" || flag == "--version" {
+                return Ok(Parsed::Version);
+            }
+            let mut value = || {
+                args.next()
+                    .ok_or_else(|| format!("missing value for {flag}"))
+            };
+            match flag.as_str() {
+                "--listen" => cfg.http_addr = parse_addr(&value()?)?,
+                "--grpc-listen" => cfg.grpc_addr = parse_addr(&value()?)?,
+                "--data-dir" => cfg.data_dir = PathBuf::from(value()?),
+                "--api-key" => cfg.api_key = Some(value()?),
+                "--retention" => cfg.retention = parse_duration(&value()?)?,
+                "--max-disk" => cfg.max_disk_bytes = parse_size(&value()?)?,
+                "--max-inflight" => cfg.max_inflight_bytes = parse_size(&value()?)? as usize,
+                "--query-memory" => cfg.query_memory_bytes = parse_size(&value()?)? as usize,
+                "--query-max-rows" => {
+                    cfg.query_max_rows = value()?.parse().map_err(|_| "invalid --query-max-rows")?
+                }
+                "--flush-interval" => cfg.flush_interval = parse_duration(&value()?)?,
+                "--segment-rows" => {
+                    cfg.segment_rows = value()?.parse().map_err(|_| "invalid --segment-rows")?
+                }
+                "--segment-interval" => cfg.segment_interval = parse_duration(&value()?)?,
+                other => return Err(format!("unknown option '{other}' (try --help)")),
+            }
+        }
+        if cfg.api_key.is_none() {
+            cfg.api_key = env_api_key;
+        }
+        if cfg.api_key.as_deref() == Some("") {
+            cfg.api_key = None;
+        }
+        cfg.validate()?;
+        Ok(Parsed::Run(Box::new(cfg)))
+    }
+
+    /// SPEC-001 §8: public binds need an API key.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.api_key.is_none() {
+            for (name, addr) in [
+                ("--listen", self.http_addr),
+                ("--grpc-listen", self.grpc_addr),
+            ] {
+                if !addr.ip().is_loopback() {
+                    return Err(format!(
+                        "refusing to listen on non-local address {addr} ({name}) without an API key; \
+                         set --api-key or CAIRNEX_API_KEY, or bind to 127.0.0.1"
+                    ));
+                }
+            }
+        }
+        if self.segment_rows == 0 || self.query_max_rows == 0 {
+            return Err("--segment-rows and --query-max-rows must be at least 1".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Parsed, String> {
+        Config::parse(args.iter().map(|s| s.to_string()), None)
+    }
+
+    #[test]
+    fn defaults_are_local() {
+        let Ok(Parsed::Run(c)) = parse(&[]) else {
+            panic!()
+        };
+        assert_eq!(c.http_addr.to_string(), "127.0.0.1:4318");
+        assert_eq!(c.grpc_addr.to_string(), "127.0.0.1:4317");
+    }
+
+    #[test]
+    fn public_bind_requires_key() {
+        assert!(parse(&["--listen", "0.0.0.0:4318"]).is_err());
+        assert!(parse(&["--listen", "0.0.0.0:4318", "--api-key", "k"]).is_ok());
+        assert!(Config::parse(
+            ["--grpc-listen".to_string(), "0.0.0.0:4317".to_string()],
+            Some("k".into())
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn units() {
+        assert_eq!(parse_duration("7d").unwrap(), Duration::from_secs(604_800));
+        assert_eq!(parse_duration("1m").unwrap(), Duration::from_secs(60));
+        assert_eq!(parse_size("64MB").unwrap(), 64 << 20);
+        assert!(parse_size("1XB").is_err());
+    }
+}

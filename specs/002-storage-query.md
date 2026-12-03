@@ -1,6 +1,6 @@
 # SPEC-002: Storage and Query
 
-Status: DECISION RECORDED (engine = option A); behavior still DRAFT
+Status: APPROVED (human, Iteration 1); engine = option A
 Depends on: SPEC-000, SPEC-001
 
 ## Goal
@@ -89,3 +89,17 @@ Guard rails:
 - Default retention (7 days suggested) and default disk cap?
 - Do we expose raw SQL to all users, or only a safe subset when auth is added?
 - Which compression codec for Parquet segments (zstd suggested)?
+
+### Iteration 1 outcome (for human confirmation)
+
+Implemented with the suggested answers: 7-day retention, zstd Parquet
+segments, raw SQL for every caller (it is read-only and, when an API key is
+set, key-protected). The Architect-chosen disk cap default is 10 GB; ingest
+returns backpressure once it is reached. Attributes are stored as JSON text
+columns (`resource_attrs`, `attrs`); typed map columns are a later spec.
+Segments are rolled at 50,000 records or 60 s and are not compacted yet
+(Iteration 5). SPEC-002 T7 (1M-record query benchmark) is not yet measured.
+
+Measured on Windows 11 (release build, opt-level "s", fat LTO):
+binary 34 MB (C3 < 50), idle RSS 5 MB and about 14 MB after 30 s at
+1,000 events/s (C2), startup about 80 ms (C4).

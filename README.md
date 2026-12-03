@@ -2,9 +2,10 @@
 
 **Observability that works in five minutes, on a laptop or a $5 server, with no paywalled security features and a permissive license.**
 
-> **Status: pre-alpha.** Cairnex is at the specification stage. The repository
-> contains the specs, project rules, and a build skeleton. Nothing described
-> under "Target experience" works yet. Star or watch the repo to follow progress.
+> **Status: pre-alpha (Iteration 1, walking skeleton).** OTLP logs go in over
+> HTTP or gRPC, are stored on disk, and can be searched with SQL from a minimal
+> web UI. Traces, metrics, and most security features are not built yet.
+> See the [roadmap](#roadmap).
 
 A *cairn* is a stack of stones that marks a trail through unfamiliar ground.
 Cairnex does the same for your systems: it helps you find your way through
@@ -29,30 +30,42 @@ for the opposite trade-off:
 The numbers above are targets, defined in [`specs/000-constitution.md`](specs/000-constitution.md)
 and measured in `bench/`. If a build misses them, the build is rejected.
 
-## Target experience (not implemented yet)
-
-This is what the first release should feel like. The commands are a design
-goal, not working software.
+## Quickstart
 
 ```bash
-# 1. Install a single binary (or use Docker)
-curl -fsSL https://example.invalid/install.sh | sh   # placeholder URL
+# 1. Build (needs the stable Rust toolchain); a prebuilt binary comes later
+cargo build --release
 
-# 2. Start it
-cairnex serve
+# 2. Start it (data goes to ./data)
+./target/release/cairnex
 
-# 3. Point any OpenTelemetry SDK or Collector at it
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+# 3. Send a log (any OpenTelemetry SDK or Collector works too)
+curl -H 'content-type: application/json'   -d '{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"severityText":"INFO","body":{"stringValue":"hello"}}]}]}]}'   http://127.0.0.1:4318/v1/logs
 
-# 4. Open the UI
-open http://127.0.0.1:8080                           # port not final
+# 4. Open the UI and press Search
+open http://127.0.0.1:4318
 ```
 
-Default ports follow OpenTelemetry conventions: `4317` (gRPC) and `4318`
-(HTTP). By default Cairnex listens on localhost only. Binding to a public
-address requires an API key.
+Point an SDK at it with `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`
+(HTTP) or `http://127.0.0.1:4317` (gRPC). The UI, the query API, and OTLP/HTTP
+share port `4318`.
 
-## How it will work
+By default Cairnex listens on localhost only. Binding to a public address
+requires an API key (`--api-key` or `CAIRNEX_API_KEY`); without one it refuses
+to start. Run `cairnex --help` for all options (retention, memory limits, ...).
+
+Query from the command line:
+
+```bash
+curl -s http://127.0.0.1:4318/api/query -H 'content-type: application/json'   -d '{"sql":"SELECT severity, count(*) AS n FROM logs GROUP BY severity"}'
+```
+
+The table is `logs` with columns `timestamp`, `severity`, `body`, `trace_id`,
+`span_id`, `resource_attrs`, `attrs` (the last two are JSON text). Queries are
+read-only. The request also accepts `from`/`to` (unix nanoseconds), `contains`
+(simple text filter on `body`), `limit`, and `offset`.
+
+## How it works
 
 ```
  your apps / OTel Collector
@@ -79,7 +92,7 @@ address requires an API key.
 | Iteration | Goal |
 |---|---|
 | 0 | Constitution, repo, CI, agent rules (**done**) |
-| 1 | Walking skeleton: OTLP logs in, stored, queryable, minimal UI |
+| 1 | Walking skeleton: OTLP logs in, stored, queryable, minimal UI (**done**, see budget notes in `bench/`) |
 | 2 | Traces and metrics, correlated with logs |
 | 3 | The five-minute experience: installer, `cairnex dev` mode, sample app |
 | 4 | Security included: auth, RBAC, TLS, audit log |

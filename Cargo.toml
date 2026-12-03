@@ -6,14 +6,26 @@ license = "Apache-2.0"
 description = "Lightweight, fast, open source observability. Five minutes to first data."
 publish = false
 
-# Iteration 0 intentionally has no dependencies.
-# Iteration 1 adds them with `cargo add` so versions resolve to the latest:
-#   tokio, axum, tonic, prost, opentelemetry-proto, arrow, parquet, datafusion
+# Features are trimmed to keep the binary small (SPEC-000 C3).
 [dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
+bytes = "1.12.2"
+datafusion = { version = "56.0.0", default-features = false, features = ["datetime_expressions", "parquet", "regex_expressions", "sql", "string_expressions", "unicode_expressions"] }
+flate2 = "1.1.11"
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "logs", "with-serde"] }
+prost = "0.14.6"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs", "net"] }
+tokio-stream = { version = "0.1.19", features = ["net"] }
+tonic = { version = "0.14.9", default-features = false, features = ["transport", "codegen", "router"] }
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }

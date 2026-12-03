@@ -1,6 +1,6 @@
 # SPEC-001: OTLP Ingest (walking skeleton)
 
-Status: DRAFT (needs human approval)
+Status: APPROVED (human, Iteration 1)
 Depends on: SPEC-000
 
 ## Goal
@@ -65,3 +65,9 @@ storage. Logs only for this iteration. Traces and metrics come in a later spec.
 - Do we accept OTLP/HTTP compressed with gzip and zstd in v0.1? (Suggest gzip only.)
 - Should the default ports match OpenTelemetry (4317/4318) even if that
   conflicts with a local Collector? (Suggest yes, configurable.)
+
+### Iteration 1 outcome (for human confirmation)
+
+Implemented with the suggested answers: gzip only for OTLP/HTTP; default ports
+4317/4318, configurable. The query API and UI share the HTTP port (4318).
+Request body cap is 8 MB; gRPC compression is not supported yet.

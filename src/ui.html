@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cairnex</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; background: #fafafa; color: #222; }
+  header { padding: 10px 16px; background: #1f2937; color: #fff; display: flex; gap: 12px; align-items: center; }
+  header h1 { font-size: 16px; margin: 0 12px 0 0; }
+  main { padding: 16px; }
+  form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  input, select, button, textarea { font: inherit; padding: 6px 8px; }
+  textarea { width: 100%; min-height: 48px; font-family: ui-monospace, monospace; box-sizing: border-box; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #e5e7eb; vertical-align: top;
+           font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  th { background: #f3f4f6; position: sticky; top: 0; }
+  #status { margin: 8px 0; color: #555; }
+  #status.err { color: #b91c1c; }
+  .sev-ERROR, .sev-FATAL { color: #b91c1c; font-weight: 600; }
+  .sev-WARN { color: #b45309; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Cairnex</h1>
+  <label>API key <input id="key" type="password" placeholder="only if set on the server" size="22"></label>
+</header>
+<main>
+  <form id="f">
+    <label>Range
+      <select id="range">
+        <option value="900">Last 15 minutes</option>
+        <option value="3600">Last hour</option>
+        <option value="86400">Last 24 hours</option>
+        <option value="0">All time</option>
+      </select>
+    </label>
+    <input id="contains" placeholder='body contains…' size="30">
+    <button type="submit">Search</button>
+    <label><input id="auto" type="checkbox"> auto-refresh</label>
+  </form>
+  <details>
+    <summary>SQL (table: logs)</summary>
+    <textarea id="sql" placeholder="SELECT severity, count(*) FROM logs GROUP BY severity"></textarea>
+  </details>
+  <div id="status"></div>
+  <div style="overflow:auto"><table id="t"></table></div>
+  <button id="more" hidden>Next page</button>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+$('key').value = localStorage.getItem('cairnex-key') || '';
+let offset = 0, next = null;
+
+async function run(off) {
+  offset = off;
+  const secs = Number($('range').value);
+  const body = { sql: $('sql').value, contains: $('contains').value, offset: off, limit: 200 };
+  if (secs > 0) body.from = (Date.now() - secs * 1000) * 1e6;
+  const key = $('key').value;
+  localStorage.setItem('cairnex-key', key);
+  const headers = { 'content-type': 'application/json' };
+  if (key) headers['x-api-key'] = key;
+  const st = $('status');
+  try {
+    const res = await fetch('/api/query', { method: 'POST', headers, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) { st.className = 'err'; st.textContent = data.error || res.statusText; return; }
+    st.className = ''; st.textContent = data.rows.length + ' rows';
+    render(data.rows);
+    next = data.next_offset;
+    $('more').hidden = next == null;
+  } catch (e) { st.className = 'err'; st.textContent = String(e); }
+}
+
+function render(rows) {
+  const t = $('t');
+  t.replaceChildren();
+  if (!rows.length) return;
+  const cols = Object.keys(rows[0]);
+  const head = t.insertRow();
+  for (const c of cols) { const th = document.createElement('th'); th.textContent = c; head.appendChild(th); }
+  for (const r of rows) {
+    const tr = t.insertRow();
+    for (const c of cols) {
+      const td = tr.insertCell();
+      td.textContent = r[c] == null ? '' : String(r[c]);
+      if (c === 'severity') td.className = 'sev-' + td.textContent;
+    }
+  }
+}
+
+$('f').addEventListener('submit', (e) => { e.preventDefault(); run(0); });
+$('more').addEventListener('click', () => run(next));
+setInterval(() => { if ($('auto').checked) run(offset); }, 3000);
+run(0);
+</script>
+</body>
+</html>
