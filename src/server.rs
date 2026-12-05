@@ -1,22 +1,22 @@
-//! HTTP surface: OTLP/HTTP logs (SPEC-001 §2), query API (SPEC-002 §5), UI.
+//! HTTP surface: OTLP/HTTP (SPEC-001 §2, SPEC-003 §1), query API (SPEC-002 §5,
+//! SPEC-003 §6, §7), UI.
 
 use std::io::Read;
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
-use opentelemetry_proto::tonic::collector::logs::v1::{
-    ExportLogsServiceRequest, ExportLogsServiceResponse,
-};
-use prost::Message;
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::ingest::{Ingest, IngestError};
+use crate::ingest::{Ingest, IngestError, OtlpRequest};
 use crate::storage::{QueryRequest, Storage, StorageError};
 
 /// Largest accepted request body, compressed or not.
@@ -36,8 +36,14 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(|| async { Html(UI) }))
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/logs", post(post_logs))
+        .route("/v1/logs", post(post_otlp::<ExportLogsServiceRequest>))
+        .route("/v1/traces", post(post_otlp::<ExportTraceServiceRequest>))
+        .route(
+            "/v1/metrics",
+            post(post_otlp::<ExportMetricsServiceRequest>),
+        )
         .route("/api/query", post(post_query))
+        .route("/api/trace/{trace_id}", get(get_trace))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
 }
@@ -91,14 +97,16 @@ enum Format {
     Json,
 }
 
-async fn post_logs(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
-    match handle_logs(&app, &headers, body) {
+async fn post_otlp<R: OtlpRequest>(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    // Every OTLP export response is an empty message: zero bytes in protobuf.
+    match handle_otlp::<R>(&app, &headers, body) {
         Ok(Format::Protobuf) => (
             [(header::CONTENT_TYPE, "application/x-protobuf")],
-            ExportLogsServiceResponse {
-                partial_success: None,
-            }
-            .encode_to_vec(),
+            Vec::<u8>::new(),
         )
             .into_response(),
         Ok(Format::Json) => ([(header::CONTENT_TYPE, "application/json")], "{}").into_response(),
@@ -106,7 +114,11 @@ async fn post_logs(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
     }
 }
 
-fn handle_logs(app: &App, headers: &HeaderMap, body: Bytes) -> Result<Format, IngestError> {
+fn handle_otlp<R: OtlpRequest>(
+    app: &App,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Result<Format, IngestError> {
     app.ingest.authorize(presented_key(headers))?;
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -147,9 +159,9 @@ fn handle_logs(app: &App, headers: &HeaderMap, body: Bytes) -> Result<Format, In
     };
 
     let req = match format {
-        Format::Protobuf => ExportLogsServiceRequest::decode(payload)
+        Format::Protobuf => R::decode(payload)
             .map_err(|e| IngestError::Malformed(format!("invalid OTLP protobuf: {e}")))?,
-        Format::Json => serde_json::from_slice::<ExportLogsServiceRequest>(&payload)
+        Format::Json => serde_json::from_slice::<R>(&payload)
             .map_err(|e| IngestError::Malformed(format!("invalid OTLP JSON: {e}")))?,
     };
     app.ingest.submit(req, reservation)?;
@@ -192,11 +204,53 @@ async fn post_query(
         Ok(res) => {
             Json(json!({ "rows": res.rows, "next_offset": res.next_offset })).into_response()
         }
-        Err(StorageError::MemoryLimit(m)) => error_response(
+        Err(e) => storage_error(e),
+    }
+}
+
+fn storage_error(e: StorageError) -> Response {
+    match e {
+        StorageError::MemoryLimit(m) => error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("query exceeded its memory limit and was cancelled: {m}"),
         ),
-        Err(StorageError::Query(m)) => error_response(StatusCode::BAD_REQUEST, &m),
-        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        StorageError::Query(m) => error_response(StatusCode::BAD_REQUEST, &m),
+        e => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+/// Every span of a trace plus the logs that carry its id (SPEC-003 §7).
+async fn get_trace(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(trace_id): Path<String>,
+) -> Response {
+    if let Err(e) = app.ingest.authorize(presented_key(&headers)) {
+        return ingest_error(e);
+    }
+    let trace_id = trace_id.to_ascii_lowercase();
+    // Only hex ever reaches the SQL text below.
+    if trace_id.len() != 32 || !trace_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "trace id must be 32 hex characters",
+        );
+    }
+    let run = |table: &str| {
+        let req = QueryRequest {
+            sql: format!("SELECT * FROM {table} WHERE trace_id = '{trace_id}' ORDER BY timestamp"),
+            limit: app.query_max_rows,
+            ..Default::default()
+        };
+        let storage = app.storage.clone();
+        async move { storage.query(&req).await }
+    };
+    let (spans, logs) = (run("spans").await, run("logs").await);
+    match (spans, logs) {
+        (Ok(spans), Ok(logs)) => {
+            Json(json!({ "trace_id": trace_id, "spans": spans.rows, "logs": logs.rows }))
+                .into_response()
+        }
+        (Err(e), _) | (_, Err(e)) => storage_error(e),
     }
 }

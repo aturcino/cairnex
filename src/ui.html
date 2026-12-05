@@ -37,14 +37,27 @@
         <option value="0">All time</option>
       </select>
     </label>
-    <input id="contains" placeholder='body contains…' size="30">
+    <label>Signal
+      <select id="signal">
+        <option value="logs">Logs</option>
+        <option value="spans">Traces (spans)</option>
+        <option value="metrics">Metrics</option>
+      </select>
+    </label>
+    <input id="contains" placeholder='body contains… (logs)' size="30">
     <button type="submit">Search</button>
     <label><input id="auto" type="checkbox"> auto-refresh</label>
   </form>
   <details>
-    <summary>SQL (table: logs)</summary>
+    <summary>SQL (tables: logs, spans, metrics)</summary>
     <textarea id="sql" placeholder="SELECT severity, count(*) FROM logs GROUP BY severity"></textarea>
   </details>
+  <div id="trace" hidden>
+    <h3>Trace <span id="trace-id"></span> <button id="trace-close" type="button">close</button></h3>
+    <table id="trace-spans"></table>
+    <h4>Logs in this trace</h4>
+    <table id="trace-logs"></table>
+  </div>
   <div id="status"></div>
   <div style="overflow:auto"><table id="t"></table></div>
   <button id="more" hidden>Next page</button>
@@ -57,12 +70,16 @@ let offset = 0, next = null;
 async function run(off) {
   offset = off;
   const secs = Number($('range').value);
-  const body = { sql: $('sql').value, contains: $('contains').value, offset: off, limit: 200 };
+  const signal = $('signal').value;
+  let sql = $('sql').value;
+  if (!sql && signal !== 'logs') sql = 'SELECT * FROM ' + signal + ' ORDER BY timestamp DESC';
+  const body = { sql, offset: off, limit: 200 };
+  if (signal === 'logs') body.contains = $('contains').value;
   if (secs > 0) body.from = (Date.now() - secs * 1000) * 1e6;
   const key = $('key').value;
   localStorage.setItem('cairnex-key', key);
-  const headers = { 'content-type': 'application/json' };
-  if (key) headers['x-api-key'] = key;
+  const headers = authHeaders();
+  headers['content-type'] = 'application/json';
   const st = $('status');
   try {
     const res = await fetch('/api/query', { method: 'POST', headers, body: JSON.stringify(body) });
@@ -75,23 +92,60 @@ async function run(off) {
   } catch (e) { st.className = 'err'; st.textContent = String(e); }
 }
 
-function render(rows) {
-  const t = $('t');
-  t.replaceChildren();
+function authHeaders() {
+  const key = $('key').value;
+  return key ? { 'x-api-key': key } : {};
+}
+
+function fill(table, rows, cols, onTrace) {
+  table.replaceChildren();
   if (!rows.length) return;
-  const cols = Object.keys(rows[0]);
-  const head = t.insertRow();
+  const head = table.insertRow();
   for (const c of cols) { const th = document.createElement('th'); th.textContent = c; head.appendChild(th); }
   for (const r of rows) {
-    const tr = t.insertRow();
+    const tr = table.insertRow();
     for (const c of cols) {
       const td = tr.insertCell();
-      td.textContent = r[c] == null ? '' : String(r[c]);
-      if (c === 'severity') td.className = 'sev-' + td.textContent;
+      const v = r[c] == null ? '' : String(r[c]);
+      if (c === 'trace_id' && v && onTrace) {
+        const a = document.createElement('a');
+        a.href = '#'; a.textContent = v;
+        a.addEventListener('click', (e) => { e.preventDefault(); showTrace(v); });
+        td.appendChild(a);
+      } else {
+        td.textContent = v;
+      }
+      if (c === 'severity') td.className = 'sev-' + v;
     }
   }
 }
 
+async function showTrace(id) {
+  const res = await fetch('/api/trace/' + id, { headers: authHeaders() });
+  const data = await res.json();
+  const st = $('status');
+  if (!res.ok) { st.className = 'err'; st.textContent = data.error || res.statusText; return; }
+  // Indent each span by its depth below the root, in start order.
+  const byId = new Map(data.spans.map((s) => [s.span_id, s]));
+  const depth = (s) => { let d = 0, p = byId.get(s.parent_span_id); while (p && d < 50) { d++; p = byId.get(p.parent_span_id); } return d; };
+  const rows = data.spans.map((s) => ({
+    span: '  '.repeat(depth(s)) + s.name,
+    kind: s.kind,
+    status: s.status_code,
+    'duration ms': ((Date.parse(s.end_timestamp) - Date.parse(s.timestamp)) || 0).toFixed(0),
+    span_id: s.span_id,
+  }));
+  $('trace-id').textContent = id;
+  fill($('trace-spans'), rows, ['span', 'kind', 'status', 'duration ms', 'span_id'], false);
+  fill($('trace-logs'), data.logs, ['timestamp', 'severity', 'body'], false);
+  $('trace').hidden = false;
+}
+
+function render(rows) {
+  fill($('t'), rows, rows.length ? Object.keys(rows[0]) : [], true);
+}
+
+$('trace-close').addEventListener('click', () => { $('trace').hidden = true; });
 $('f').addEventListener('submit', (e) => { e.preventDefault(); run(0); });
 $('more').addEventListener('click', () => run(next));
 setInterval(() => { if ($('auto').checked) run(offset); }, 3000);

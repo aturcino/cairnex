@@ -1,4 +1,4 @@
-//! OTLP logs ingest (SPEC-001): conversion, admission control, gRPC service.
+//! OTLP ingest (SPEC-001, SPEC-003): admission control and the gRPC services.
 
 use std::sync::Arc;
 
@@ -6,12 +6,21 @@ use opentelemetry_proto::tonic::collector::logs::v1::logs_service_server::LogsSe
 use opentelemetry_proto::tonic::collector::logs::v1::{
     ExportLogsServiceRequest, ExportLogsServiceResponse,
 };
-use opentelemetry_proto::tonic::common::v1::{any_value::Value, AnyValue, KeyValue};
+use opentelemetry_proto::tonic::collector::metrics::v1::metrics_service_server::MetricsService;
+use opentelemetry_proto::tonic::collector::metrics::v1::{
+    ExportMetricsServiceRequest, ExportMetricsServiceResponse,
+};
+use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::TraceService;
+use opentelemetry_proto::tonic::collector::trace::v1::{
+    ExportTraceServiceRequest, ExportTraceServiceResponse,
+};
 use prost::Message;
+use serde::de::DeserializeOwned;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tonic::{Request, Response, Status};
 
-use crate::storage::{LogRecord, Storage};
+use crate::convert;
+use crate::storage::{Batch, Storage};
 
 /// In-memory bytes charged per wire byte (decoded records are larger).
 const MEMORY_FACTOR: usize = 3;
@@ -27,7 +36,7 @@ pub enum IngestError {
 }
 
 struct Job {
-    records: Vec<LogRecord>,
+    batch: Batch,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -37,6 +46,30 @@ pub struct Reservation(OwnedSemaphorePermit);
 impl Reservation {
     pub fn merge(&mut self, other: Reservation) {
         self.0.merge(other.0);
+    }
+}
+
+/// An OTLP export request of any signal: decodable from protobuf or JSON and
+/// convertible into a storage batch.
+pub trait OtlpRequest: Message + Default + DeserializeOwned + Send + 'static {
+    fn into_batch(self) -> Batch;
+}
+
+impl OtlpRequest for ExportLogsServiceRequest {
+    fn into_batch(self) -> Batch {
+        Batch::Logs(convert::logs(self))
+    }
+}
+
+impl OtlpRequest for ExportTraceServiceRequest {
+    fn into_batch(self) -> Batch {
+        Batch::Spans(convert::spans(self))
+    }
+}
+
+impl OtlpRequest for ExportMetricsServiceRequest {
+    fn into_batch(self) -> Batch {
+        Batch::Metrics(convert::metrics(self))
     }
 }
 
@@ -60,7 +93,7 @@ impl Ingest {
         let writer_storage = storage.clone();
         let writer = async move {
             while let Some(job) = rx.recv().await {
-                if let Err(e) = writer_storage.write(job.records) {
+                if let Err(e) = writer_storage.write(job.batch) {
                     eprintln!("cairnex: write failed: {e}");
                 }
             }
@@ -87,6 +120,7 @@ impl Ingest {
     }
 
     /// Reserve memory for `wire_bytes` of incoming payload, or push back.
+    /// All signals share this one budget (SPEC-003 §2).
     pub fn reserve(&self, wire_bytes: usize) -> Result<Reservation, IngestError> {
         if self.storage.is_full() {
             return Err(IngestError::Backpressure);
@@ -102,21 +136,21 @@ impl Ingest {
             .map_err(|_| IngestError::Backpressure)
     }
 
-    /// Hand converted records to storage without waiting.
-    pub fn submit(
+    /// Convert and hand records to storage without waiting.
+    pub fn submit<R: OtlpRequest>(
         &self,
-        req: ExportLogsServiceRequest,
+        req: R,
         reservation: Reservation,
     ) -> Result<usize, IngestError> {
-        let records = convert(req);
-        let n = records.len();
+        let batch = req.into_batch();
+        let n = batch.len();
         if n == 0 {
             return Ok(0);
         }
         // The reservation moves into the job and is released after the write.
         self.tx
             .try_send(Job {
-                records,
+                batch,
                 _permit: reservation.0,
             })
             .map_err(|_| IngestError::Backpressure)?;
@@ -131,112 +165,6 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn hex(bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() || bytes.iter().all(|b| *b == 0) {
-        return None;
-    }
-    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn value_to_string(v: &AnyValue) -> String {
-    match &v.value {
-        None => String::new(),
-        Some(Value::StringValue(s)) => s.clone(),
-        Some(Value::BoolValue(b)) => b.to_string(),
-        Some(Value::IntValue(i)) => i.to_string(),
-        Some(Value::DoubleValue(d)) => d.to_string(),
-        Some(Value::BytesValue(b)) => hex(b).unwrap_or_default(),
-        Some(Value::StringValueStrindex(_)) => String::new(),
-        Some(Value::ArrayValue(a)) => {
-            let items: Vec<serde_json::Value> = a
-                .values
-                .iter()
-                .map(|v| serde_json::Value::String(value_to_string(v)))
-                .collect();
-            serde_json::Value::Array(items).to_string()
-        }
-        Some(Value::KvlistValue(kv)) => {
-            let map: serde_json::Map<String, serde_json::Value> = kv
-                .values
-                .iter()
-                .map(|kv| {
-                    let s = kv.value.as_ref().map(value_to_string).unwrap_or_default();
-                    (kv.key.clone(), serde_json::Value::String(s))
-                })
-                .collect();
-            serde_json::Value::Object(map).to_string()
-        }
-    }
-}
-
-fn attrs(kvs: &[KeyValue]) -> Vec<(String, String)> {
-    kvs.iter()
-        .map(|kv| {
-            (
-                kv.key.clone(),
-                kv.value.as_ref().map(value_to_string).unwrap_or_default(),
-            )
-        })
-        .collect()
-}
-
-fn severity(text: &str, number: i32) -> String {
-    if !text.is_empty() {
-        return text.to_string();
-    }
-    match number {
-        1..=4 => "TRACE",
-        5..=8 => "DEBUG",
-        9..=12 => "INFO",
-        13..=16 => "WARN",
-        17..=20 => "ERROR",
-        21..=24 => "FATAL",
-        _ => "UNSPECIFIED",
-    }
-    .to_string()
-}
-
-fn now_nanos() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as i64)
-        .unwrap_or(0)
-}
-
-/// Flatten an OTLP request into storage records (SPEC-001 §5).
-pub fn convert(req: ExportLogsServiceRequest) -> Vec<LogRecord> {
-    let mut out = Vec::new();
-    for rl in req.resource_logs {
-        let resource_attrs = rl
-            .resource
-            .as_ref()
-            .map(|r| attrs(&r.attributes))
-            .unwrap_or_default();
-        for sl in rl.scope_logs {
-            for lr in sl.log_records {
-                let ts = [lr.time_unix_nano, lr.observed_time_unix_nano]
-                    .into_iter()
-                    .find(|t| *t != 0)
-                    .map(|t| t.min(i64::MAX as u64) as i64)
-                    .unwrap_or_else(now_nanos);
-                out.push(LogRecord {
-                    timestamp_unix_nanos: ts,
-                    severity: severity(&lr.severity_text, lr.severity_number),
-                    body: lr.body.as_ref().map(value_to_string).unwrap_or_default(),
-                    resource_attrs: resource_attrs.clone(),
-                    attrs: attrs(&lr.attributes),
-                    trace_id: hex(&lr.trace_id),
-                    span_id: hex(&lr.span_id),
-                });
-            }
-        }
-    }
-    out
-}
-
-/// OTLP/gRPC `LogsService` (SPEC-001 §3).
-pub struct GrpcLogs(pub Arc<Ingest>);
-
 fn status(e: IngestError) -> Status {
     match e {
         IngestError::Unauthorized => Status::unauthenticated("missing or invalid API key"),
@@ -246,26 +174,61 @@ fn status(e: IngestError) -> Status {
     }
 }
 
+/// Shared body of every gRPC `Export` method (SPEC-001 §3, SPEC-003 §1).
+fn export<R: OtlpRequest>(ingest: &Ingest, request: Request<R>) -> Result<(), Status> {
+    let md = request.metadata();
+    let presented = md
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            md.get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.strip_prefix("Bearer ").unwrap_or(v))
+        });
+    ingest.authorize(presented).map_err(status)?;
+    let req = request.into_inner();
+    let reservation = ingest.reserve(req.encoded_len()).map_err(status)?;
+    ingest.submit(req, reservation).map_err(status)?;
+    Ok(())
+}
+
+/// OTLP/gRPC services, one struct for all three signals.
+pub struct Grpc(pub Arc<Ingest>);
+
 #[tonic::async_trait]
-impl LogsService for GrpcLogs {
+impl LogsService for Grpc {
     async fn export(
         &self,
         request: Request<ExportLogsServiceRequest>,
     ) -> Result<Response<ExportLogsServiceResponse>, Status> {
-        let md = request.metadata();
-        let presented = md
-            .get("x-api-key")
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| {
-                md.get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|v| v.strip_prefix("Bearer ").unwrap_or(v))
-            });
-        self.0.authorize(presented).map_err(status)?;
-        let req = request.into_inner();
-        let reservation = self.0.reserve(req.encoded_len()).map_err(status)?;
-        self.0.submit(req, reservation).map_err(status)?;
+        export(&self.0, request)?;
         Ok(Response::new(ExportLogsServiceResponse {
+            partial_success: None,
+        }))
+    }
+}
+
+#[tonic::async_trait]
+impl TraceService for Grpc {
+    async fn export(
+        &self,
+        request: Request<ExportTraceServiceRequest>,
+    ) -> Result<Response<ExportTraceServiceResponse>, Status> {
+        export(&self.0, request)?;
+        Ok(Response::new(ExportTraceServiceResponse {
+            partial_success: None,
+        }))
+    }
+}
+
+#[tonic::async_trait]
+impl MetricsService for Grpc {
+    async fn export(
+        &self,
+        request: Request<ExportMetricsServiceRequest>,
+    ) -> Result<Response<ExportMetricsServiceResponse>, Status> {
+        export(&self.0, request)?;
+        Ok(Response::new(ExportMetricsServiceResponse {
             partial_success: None,
         }))
     }

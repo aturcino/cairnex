@@ -1,6 +1,6 @@
 # SPEC-003: Traces, Metrics, and Correlation
 
-Status: PROPOSAL (needs human approval; no code until approved)
+Status: APPROVED (human, Iteration 2); open questions use the suggested answers
 Depends on: SPEC-000, SPEC-001, SPEC-002
 
 ## Goal
@@ -94,3 +94,19 @@ SPEC-000 budget.
   correlation to SQL only? (Suggest both, as written above.)
 - Is the span waterfall in the UI required for this iteration, or is a table
   of spans enough? (Suggest a table, with indentation by parent.)
+
+### Iteration 2 outcome (for human confirmation)
+
+Implemented with the suggested answers: one shared retention and disk cap for
+all signals; no downsampling of metrics; `GET /api/trace/<id>` plus SQL joins;
+a span table indented by parent in the UI (no waterfall).
+
+Notes:
+- The span `timestamp` column is the start time; `end_timestamp` is the end.
+  Time ranges and retention use `timestamp`.
+- Metric `value` is a float, so integers above 2^53 lose precision. Histogram
+  rows put the sum in `value`; the full histogram is in the `data` JSON.
+- Data layout changed: each signal has its own directory (`logs/`, `spans/`,
+  `metrics/`). Iteration 1 data is moved into `logs/` automatically on start.
+- Not yet done: SPEC-003 T11 is partly covered (see measurements in the
+  commit message); the 1,000-span trace latency target (§7) is not measured.

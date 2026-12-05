@@ -19,6 +19,63 @@ pub struct LogRecord {
     pub span_id: Option<String>,
 }
 
+/// One span (SPEC-003 §3). Events and links are JSON text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpanRecord {
+    /// Span start time.
+    pub timestamp_unix_nanos: i64,
+    pub end_unix_nanos: i64,
+    pub trace_id: String,
+    pub span_id: String,
+    pub parent_span_id: Option<String>,
+    pub name: String,
+    pub kind: String,
+    pub status_code: String,
+    pub status_message: String,
+    pub resource_attrs: Vec<(String, String)>,
+    pub attrs: Vec<(String, String)>,
+    pub events: String,
+    pub links: String,
+}
+
+/// One metric data point (SPEC-003 §4). Histogram and summary fields are JSON text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetricPoint {
+    pub timestamp_unix_nanos: i64,
+    pub name: String,
+    pub unit: String,
+    /// gauge, sum, histogram, exponential_histogram, or summary.
+    pub metric_type: String,
+    pub value: Option<f64>,
+    pub data: Option<String>,
+    pub temporality: Option<String>,
+    pub is_monotonic: Option<bool>,
+    pub resource_attrs: Vec<(String, String)>,
+    pub attrs: Vec<(String, String)>,
+}
+
+/// A group of records of one signal, as handed from ingest to storage.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Batch {
+    Logs(Vec<LogRecord>),
+    Spans(Vec<SpanRecord>),
+    Metrics(Vec<MetricPoint>),
+}
+
+impl Batch {
+    pub fn len(&self) -> usize {
+        match self {
+            Batch::Logs(v) => v.len(),
+            Batch::Spans(v) => v.len(),
+            Batch::Metrics(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 #[derive(Debug)]
 pub enum StorageError {
     Full,
@@ -64,8 +121,9 @@ pub struct QueryResult {
 
 pub trait Storage: Send + Sync {
     /// Write a batch of records durably (WAL first, SPEC-002 §2).
-    fn write(&self, batch: Vec<LogRecord>) -> Result<(), StorageError>;
-    /// Run a read-only SQL query within the time range (SPEC-002 §5, §8).
+    fn write(&self, batch: Batch) -> Result<(), StorageError>;
+    /// Run a read-only SQL query over `logs`, `spans`, `metrics` within the
+    /// time range (SPEC-002 §5, §8; SPEC-003 §6).
     fn query<'a>(
         &'a self,
         req: &'a QueryRequest,

@@ -12,7 +12,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 bytes = "1.12.2"
 datafusion = { version = "56.0.0", default-features = false, features = ["datetime_expressions", "parquet", "regex_expressions", "sql", "string_expressions", "unicode_expressions"] }
 flate2 = "1.1.11"
-opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "logs", "with-serde"] }
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace", "with-serde"] }
 prost = "0.14.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

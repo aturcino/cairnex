@@ -2,9 +2,9 @@
 
 **Observability that works in five minutes, on a laptop or a $5 server, with no paywalled security features and a permissive license.**
 
-> **Status: pre-alpha (Iteration 1, walking skeleton).** OTLP logs go in over
-> HTTP or gRPC, are stored on disk, and can be searched with SQL from a minimal
-> web UI. Traces, metrics, and most security features are not built yet.
+> **Status: pre-alpha (Iteration 2).** OTLP logs, traces, and metrics go in over
+> HTTP or gRPC, are stored on disk, and can be searched and joined with SQL from
+> a minimal web UI. Most security features are not built yet.
 > See the [roadmap](#roadmap).
 
 A *cairn* is a stack of stones that marks a trail through unfamiliar ground.
@@ -60,10 +60,27 @@ Query from the command line:
 curl -s http://127.0.0.1:4318/api/query -H 'content-type: application/json'   -d '{"sql":"SELECT severity, count(*) AS n FROM logs GROUP BY severity"}'
 ```
 
-The table is `logs` with columns `timestamp`, `severity`, `body`, `trace_id`,
-`span_id`, `resource_attrs`, `attrs` (the last two are JSON text). Queries are
-read-only. The request also accepts `from`/`to` (unix nanoseconds), `contains`
-(simple text filter on `body`), `limit`, and `offset`.
+Three tables are available, all read-only:
+
+| Table | Columns |
+|---|---|
+| `logs` | `timestamp`, `severity`, `body`, `trace_id`, `span_id`, `resource_attrs`, `attrs` |
+| `spans` | `timestamp` (start), `end_timestamp`, `trace_id`, `span_id`, `parent_span_id`, `name`, `kind`, `status_code`, `status_message`, `resource_attrs`, `attrs`, `events`, `links` |
+| `metrics` | `timestamp`, `name`, `unit`, `metric_type`, `value`, `data`, `temporality`, `is_monotonic`, `resource_attrs`, `attrs` |
+
+Attribute, event, link, and histogram columns are JSON text. The request also
+accepts `from`/`to` (unix nanoseconds), `contains` (simple text filter on log
+`body`), `limit`, and `offset`.
+
+Send traces to `/v1/traces` and metrics to `/v1/metrics` (or the gRPC
+equivalents). Join a log to its trace in SQL:
+
+```sql
+SELECT l.body, s.name FROM logs l JOIN spans s ON l.trace_id = s.trace_id
+```
+
+`GET /api/trace/<trace_id>` returns every span of a trace plus its logs, and
+the UI links log rows to that view.
 
 ## How it works
 
@@ -93,7 +110,7 @@ read-only. The request also accepts `from`/`to` (unix nanoseconds), `contains`
 |---|---|
 | 0 | Constitution, repo, CI, agent rules (**done**) |
 | 1 | Walking skeleton: OTLP logs in, stored, queryable, minimal UI (**done**, see budget notes in `bench/`) |
-| 2 | Traces and metrics, correlated with logs |
+| 2 | Traces and metrics, correlated with logs (**done**) |
 | 3 | The five-minute experience: installer, `cairnex dev` mode, sample app |
 | 4 | Security included: auth, RBAC, TLS, audit log |
 | 5 | $5-server hardening: retention, compaction, optional S3 storage |

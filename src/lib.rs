@@ -1,7 +1,9 @@
 //! Cairnex: lightweight, open source observability.
 
 pub mod config;
+pub mod convert;
 pub mod ingest;
+pub mod records;
 pub mod server;
 pub mod storage;
 pub mod store;
@@ -11,8 +13,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use config::Config;
-use ingest::{GrpcLogs, Ingest};
+use ingest::{Grpc, Ingest};
 use opentelemetry_proto::tonic::collector::logs::v1::logs_service_server::LogsServiceServer;
+use opentelemetry_proto::tonic::collector::metrics::v1::metrics_service_server::MetricsServiceServer;
+use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::TraceServiceServer;
 use storage::Storage;
 use store::{FileStorage, StoreConfig};
 use tokio::net::TcpListener;
@@ -89,11 +93,17 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<(), 
             .with_graceful_shutdown(stopped(stop_rx.clone()))
             .into_future(),
     );
-    let grpc_service = LogsServiceServer::new(GrpcLogs(ingest.clone()))
-        .max_decoding_message_size(GRPC_MAX_MESSAGE);
+    let logs_service =
+        LogsServiceServer::new(Grpc(ingest.clone())).max_decoding_message_size(GRPC_MAX_MESSAGE);
+    let trace_service =
+        TraceServiceServer::new(Grpc(ingest.clone())).max_decoding_message_size(GRPC_MAX_MESSAGE);
+    let metrics_service =
+        MetricsServiceServer::new(Grpc(ingest.clone())).max_decoding_message_size(GRPC_MAX_MESSAGE);
     let grpc_task = tokio::spawn(
         tonic::transport::Server::builder()
-            .add_service(grpc_service)
+            .add_service(logs_service)
+            .add_service(trace_service)
+            .add_service(metrics_service)
             .serve_with_incoming_shutdown(TcpListenerStream::new(grpc), stopped(stop_rx.clone())),
     );
 
