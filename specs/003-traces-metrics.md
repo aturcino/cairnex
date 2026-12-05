@@ -108,5 +108,13 @@ Notes:
   rows put the sum in `value`; the full histogram is in the `data` JSON.
 - Data layout changed: each signal has its own directory (`logs/`, `spans/`,
   `metrics/`). Iteration 1 data is moved into `logs/` automatically on start.
-- Not yet done: SPEC-003 T11 is partly covered (see measurements in the
-  commit message); the 1,000-span trace latency target (§7) is not measured.
+
+Measured on Windows 11 (release build, opt-level "s", fat LTO), T11 and §7:
+- Binary 34.7 MB (C3 < 50 MB). Startup about 170 ms warm (C4 < 2 s).
+- Idle RSS 5 MB; about 9 MB after 30 s at about 1,000 mixed events/s
+  (logs, traces, metrics rotating), 15 MB after querying all three tables
+  (C2 limits: 100 MB idle, 512 MB under load).
+- `GET /api/trace/<id>` for a 1,000-span trace: 24 to 34 ms (target 200 ms).
+  A 10,000-span trace (2.9 MB response) took about 0.3 s.
+- Not measured: the 1 vCPU / 1 GB case, and Linux. The `bench/*.sh` RSS
+  scripts use `ps -o rss=` and were only run by hand on Windows.
