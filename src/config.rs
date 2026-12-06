@@ -9,6 +9,7 @@ cairnex - lightweight, open source observability
 
 USAGE:
     cairnex [OPTIONS]
+    cairnex dev [--demo] [OPTIONS]    Try it on a laptop: localhost only, data in ./cairnex-data
 
 OPTIONS:
     --listen <addr>            HTTP address: OTLP/HTTP, query API, UI [127.0.0.1:4318]
@@ -23,10 +24,12 @@ OPTIONS:
     --flush-interval <dur>     WAL fsync window (max data loss)       [1s]
     --segment-rows <n>         Roll a segment after this many records [50000]
     --segment-interval <dur>   ...or after this long                  [60s]
+    --demo                     (dev only) Seed sample logs, traces, and metrics
     -h, --help                 Print this help
     -V, --version              Print the version
 
-Binding to a non-loopback address requires an API key.
+Binding to a non-loopback address requires an API key. With CAIRNEX_DEV=1 and
+no key, a random key is generated and printed once (used by the Docker image).
 ";
 
 #[derive(Debug, Clone)]
@@ -43,6 +46,21 @@ pub struct Config {
     pub flush_interval: Duration,
     pub segment_rows: usize,
     pub segment_interval: Duration,
+    /// `cairnex dev`: localhost-only, zero-config (SPEC-004 section 1).
+    pub dev: bool,
+    /// `cairnex dev --demo`: seed sample data (SPEC-004 section 3).
+    pub demo: bool,
+    /// The API key was generated because of `CAIRNEX_DEV=1` (SPEC-004 section 10).
+    pub generated_key: bool,
+}
+
+/// Environment inputs to parsing, passed in so tests control them.
+#[derive(Debug, Default, Clone)]
+pub struct Env {
+    /// `CAIRNEX_API_KEY`, used when `--api-key` is absent.
+    pub api_key: Option<String>,
+    /// `CAIRNEX_DEV=1`.
+    pub dev: bool,
 }
 
 #[derive(Debug)]
@@ -67,6 +85,9 @@ impl Default for Config {
             flush_interval: Duration::from_secs(1),
             segment_rows: 50_000,
             segment_interval: Duration::from_secs(60),
+            dev: false,
+            demo: false,
+            generated_key: false,
         }
     }
 }
@@ -107,14 +128,18 @@ fn parse_addr(s: &str) -> Result<SocketAddr, String> {
 }
 
 impl Config {
-    /// Parse arguments (without the program name). `env_api_key` is the value
-    /// of `CAIRNEX_API_KEY`, used when `--api-key` is absent.
-    pub fn parse<I>(args: I, env_api_key: Option<String>) -> Result<Parsed, String>
+    /// Parse arguments (without the program name).
+    pub fn parse<I>(args: I, env: Env) -> Result<Parsed, String>
     where
         I: IntoIterator<Item = String>,
     {
         let mut cfg = Config::default();
-        let mut args = args.into_iter();
+        let mut args = args.into_iter().peekable();
+        if args.peek().map(String::as_str) == Some("dev") {
+            args.next();
+            cfg.dev = true;
+            cfg.data_dir = PathBuf::from("./cairnex-data");
+        }
         while let Some(flag) = args.next() {
             if flag == "-h" || flag == "--help" {
                 return Ok(Parsed::Help);
@@ -143,21 +168,43 @@ impl Config {
                     cfg.segment_rows = value()?.parse().map_err(|_| "invalid --segment-rows")?
                 }
                 "--segment-interval" => cfg.segment_interval = parse_duration(&value()?)?,
+                "--demo" if cfg.dev => cfg.demo = true,
+                "--demo" => return Err("--demo is only available with `cairnex dev`".into()),
                 other => return Err(format!("unknown option '{other}' (try --help)")),
             }
         }
         if cfg.api_key.is_none() {
-            cfg.api_key = env_api_key;
+            cfg.api_key = env.api_key;
         }
         if cfg.api_key.as_deref() == Some("") {
             cfg.api_key = None;
+        }
+        // Docker convenience: no key on a public bind, but CAIRNEX_DEV=1, means
+        // "make one up". SPEC-001 section 8 still holds: never a keyless public bind.
+        if env.dev && !cfg.dev && cfg.api_key.is_none() && cfg.validate().is_err() {
+            cfg.api_key = Some(random_key()?);
+            cfg.generated_key = true;
         }
         cfg.validate()?;
         Ok(Parsed::Run(Box::new(cfg)))
     }
 
-    /// SPEC-001 §8: public binds need an API key.
+    /// SPEC-001 section 8: public binds need an API key. SPEC-004 section 1:
+    /// `dev` is local only.
     pub fn validate(&self) -> Result<(), String> {
+        if self.dev {
+            for (name, addr) in [
+                ("--listen", self.http_addr),
+                ("--grpc-listen", self.grpc_addr),
+            ] {
+                if !addr.ip().is_loopback() {
+                    return Err(format!(
+                        "`cairnex dev` only listens on localhost, but {name} is {addr}; \
+                         run `cairnex` with --api-key to serve other machines"
+                    ));
+                }
+            }
+        }
         if self.api_key.is_none() {
             for (name, addr) in [
                 ("--listen", self.http_addr),
@@ -178,12 +225,18 @@ impl Config {
     }
 }
 
+fn random_key() -> Result<String, String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|e| format!("cannot generate an API key: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Parsed, String> {
-        Config::parse(args.iter().map(|s| s.to_string()), None)
+        Config::parse(args.iter().map(|s| s.to_string()), Env::default())
     }
 
     #[test]
@@ -199,11 +252,47 @@ mod tests {
     fn public_bind_requires_key() {
         assert!(parse(&["--listen", "0.0.0.0:4318"]).is_err());
         assert!(parse(&["--listen", "0.0.0.0:4318", "--api-key", "k"]).is_ok());
+        let env = Env {
+            api_key: Some("k".into()),
+            dev: false,
+        };
         assert!(Config::parse(
             ["--grpc-listen".to_string(), "0.0.0.0:4317".to_string()],
-            Some("k".into())
+            env
         )
         .is_ok());
+    }
+
+    #[test]
+    fn dev_mode_defaults_and_limits() {
+        let Ok(Parsed::Run(c)) = parse(&["dev", "--demo"]) else {
+            panic!()
+        };
+        assert!(c.dev && c.demo);
+        assert_eq!(c.data_dir, PathBuf::from("./cairnex-data"));
+        assert!(parse(&["dev", "--listen", "0.0.0.0:4318"]).is_err());
+        assert!(parse(&["dev", "--listen", "0.0.0.0:4318", "--api-key", "k"]).is_err());
+        assert!(parse(&["--demo"]).is_err());
+    }
+
+    #[test]
+    fn dev_env_generates_a_key_for_public_binds_only() {
+        let env = Env {
+            api_key: None,
+            dev: true,
+        };
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let Ok(Parsed::Run(c)) = Config::parse(args(&["--listen", "0.0.0.0:4318"]), env.clone())
+        else {
+            panic!()
+        };
+        assert!(c.generated_key && c.api_key.as_deref().is_some_and(|k| k.len() == 48));
+        // Local binds stay keyless, and without CAIRNEX_DEV a public bind still fails.
+        let Ok(Parsed::Run(c)) = Config::parse(args(&[]), env) else {
+            panic!()
+        };
+        assert!(!c.generated_key && c.api_key.is_none());
+        assert!(parse(&["--listen", "0.0.0.0:4318"]).is_err());
     }
 
     #[test]

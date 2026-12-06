@@ -2,7 +2,7 @@
 
 **Observability that works in five minutes, on a laptop or a $5 server, with no paywalled security features and a permissive license.**
 
-> **Status: pre-alpha (Iteration 2).** OTLP logs, traces, and metrics go in over
+> **Status: pre-alpha (Iteration 3).** OTLP logs, traces, and metrics go in over
 > HTTP or gRPC, are stored on disk, and can be searched and joined with SQL from
 > a minimal web UI. Most security features are not built yet.
 > See the [roadmap](#roadmap).
@@ -32,18 +32,26 @@ and measured in `bench/`. If a build misses them, the build is rejected.
 
 ## Quickstart
 
+The full walkthrough is [`docs/five-minutes.md`](docs/five-minutes.md). The short version:
+
 ```bash
-# 1. Build (needs the stable Rust toolchain); a prebuilt binary comes later
-cargo build --release
+# 1. Install (Linux/macOS). Windows: see the walkthrough. Or build from source:
+#    cargo build --release && ./target/release/cairnex dev --demo
+curl -fsSL https://raw.githubusercontent.com/aturcino/cairnex/main/install.sh | sh
 
-# 2. Start it (data goes to ./data)
-./target/release/cairnex
+# 2. Start it with demo data (localhost only, data in ./cairnex-data)
+cairnex dev --demo
 
-# 3. Send a log (any OpenTelemetry SDK or Collector works too)
-curl -H 'content-type: application/json'   -d '{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"severityText":"INFO","body":{"stringValue":"hello"}}]}]}]}'   http://127.0.0.1:4318/v1/logs
-
-# 4. Open the UI and press Search
+# 3. Open the UI and press Search
 open http://127.0.0.1:4318
+```
+
+`cairnex dev` prints the UI address, the OTLP endpoints, and a `curl` command
+that sends your first log. A sample program using the standard OpenTelemetry
+SDK is in [`examples/python-app`](examples/python-app). Docker:
+
+```bash
+docker run --rm -p 127.0.0.1:4318:4318 -p 127.0.0.1:4317:4317   -e CAIRNEX_DEV=1 -v cairnex-data:/data ghcr.io/aturcino/cairnex
 ```
 
 Point an SDK at it with `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`
@@ -111,7 +119,7 @@ the UI links log rows to that view.
 | 0 | Constitution, repo, CI, agent rules (**done**) |
 | 1 | Walking skeleton: OTLP logs in, stored, queryable, minimal UI (**done**, see budget notes in `bench/`) |
 | 2 | Traces and metrics, correlated with logs (**done**) |
-| 3 | The five-minute experience: installer, `cairnex dev` mode, sample app |
+| 3 | The five-minute experience: installer, `cairnex dev` mode, sample app (**done**; release pipeline untested until the first tag) |
 | 4 | Security included: auth, RBAC, TLS, audit log |
 | 5 | $5-server hardening: retention, compaction, optional S3 storage |
 | 6 | Public launch: benchmarks, docs, migration guides |
@@ -126,6 +134,9 @@ use AI agents or work by hand, and both follow the same rules in
 
 ```
 specs/            numbered specs (the source of truth)
+docs/             the five-minute walkthrough
+examples/         sample apps that send data to Cairnex
+install.sh, install.ps1, Dockerfile   install paths
 tests/acceptance/ one acceptance check per spec statement
 bench/            measure RAM, startup time, binary size, throughput
 src/              the Rust code

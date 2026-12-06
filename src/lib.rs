@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod convert;
+pub mod demo;
 pub mod ingest;
 pub mod records;
 pub mod server;
@@ -40,12 +41,9 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<(), 
     .map_err(|e| format!("cannot open data directory {}: {e}", cfg.data_dir.display()))?;
     let storage: Arc<dyn Storage> = storage;
 
-    let http = TcpListener::bind(cfg.http_addr)
-        .await
-        .map_err(|e| format!("cannot listen on {}: {e}", cfg.http_addr))?;
-    let grpc = TcpListener::bind(cfg.grpc_addr)
-        .await
-        .map_err(|e| format!("cannot listen on {}: {e}", cfg.grpc_addr))?;
+    let http = bind(cfg.http_addr, "--listen").await?;
+    let grpc = bind(cfg.grpc_addr, "--grpc-listen").await?;
+    let seeded = cfg.demo && seed_demo(&*storage, &cfg.data_dir)?;
 
     let (ingest, writer) =
         Ingest::new(storage.clone(), cfg.max_inflight_bytes, cfg.api_key.clone());
@@ -107,12 +105,21 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<(), 
             .serve_with_incoming_shutdown(TcpListenerStream::new(grpc), stopped(stop_rx.clone())),
     );
 
-    println!(
-        "cairnex ready: http://{} (OTLP/HTTP, UI, query)  grpc://{} (OTLP/gRPC)  data={}",
-        cfg.http_addr,
-        cfg.grpc_addr,
-        cfg.data_dir.display()
-    );
+    if cfg.generated_key {
+        if let Some(key) = &cfg.api_key {
+            println!("cairnex: CAIRNEX_DEV=1 and no API key set; generated one: {key}");
+        }
+    }
+    if cfg.dev {
+        print_dev_banner(&cfg, seeded);
+    } else {
+        println!(
+            "cairnex ready: http://{} (OTLP/HTTP, UI, query)  grpc://{} (OTLP/gRPC)  data={}",
+            cfg.http_addr,
+            cfg.grpc_addr,
+            cfg.data_dir.display()
+        );
+    }
 
     shutdown.await;
     let _ = stop_tx.send(true);
@@ -125,4 +132,61 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<(), 
     storage
         .flush()
         .map_err(|e| format!("final flush failed: {e}"))
+}
+
+/// Bind a listener; name the port and the flag that changes it on failure
+/// (SPEC-004 section 4). Never falls back to another port.
+async fn bind(addr: std::net::SocketAddr, flag: &str) -> Result<TcpListener, String> {
+    TcpListener::bind(addr).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            format!(
+                "port {} is already in use ({addr}); stop the other program or pick another address with {flag}",
+                addr.port()
+            )
+        } else {
+            format!("cannot listen on {addr}: {e}")
+        }
+    })
+}
+
+/// Write the demo data once per data directory. Returns whether it was written.
+fn seed_demo(storage: &dyn Storage, data_dir: &std::path::Path) -> Result<bool, String> {
+    let marker = data_dir.join(".demo-seeded");
+    if marker.exists() {
+        return Ok(false);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as i64;
+    let demo = demo::generate(now);
+    let err = |e: storage::StorageError| format!("cannot write demo data: {e}");
+    storage
+        .write(storage::Batch::Logs(demo.logs))
+        .map_err(err)?;
+    storage
+        .write(storage::Batch::Spans(demo.spans))
+        .map_err(err)?;
+    storage
+        .write(storage::Batch::Metrics(demo.metrics))
+        .map_err(err)?;
+    std::fs::write(&marker, b"demo data was seeded here\n")
+        .map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+    Ok(true)
+}
+
+fn print_dev_banner(cfg: &Config, seeded: bool) {
+    let (http, grpc) = (cfg.http_addr, cfg.grpc_addr);
+    println!("cairnex dev is ready.");
+    println!("  UI:         http://{http}");
+    println!("  OTLP/HTTP:  http://{http}  (set OTEL_EXPORTER_OTLP_ENDPOINT to this)");
+    println!("  OTLP/gRPC:  http://{grpc}");
+    println!("  Data:       {}", cfg.data_dir.display());
+    if seeded {
+        println!("  Demo data loaded (resource attribute cairnex.demo=true).");
+    }
+    println!("Send a test log:");
+    println!(
+        "  curl -H 'content-type: application/json' -d '{{\"resourceLogs\":[{{\"scopeLogs\":[{{\"logRecords\":[{{\"severityText\":\"INFO\",\"body\":{{\"stringValue\":\"hello from curl\"}}}}]}}]}}]}}' http://{http}/v1/logs"
+    );
 }

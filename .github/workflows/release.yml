@@ -1,0 +1,113 @@
+# SPEC-004 section 7: build release binaries from a tag, publish them with
+# SHA256SUMS, and push the Docker image. Trigger: git tag v0.1.0 && git push --tags
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, zig: true }
+          - { os: macos-13, target: x86_64-apple-darwin }
+          - { os: macos-14, target: aarch64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install zig and cargo-zigbuild (static Linux builds)
+        if: matrix.zig
+        run: pip install ziglang cargo-zigbuild
+      - name: Build (zigbuild)
+        if: matrix.zig
+        run: cargo zigbuild --release --target ${{ matrix.target }}
+      - name: Build
+        if: ${{ !matrix.zig }}
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package and check size (SPEC-000 C3)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=target/${{ matrix.target }}/release
+          mkdir -p dist
+          if [ "${{ matrix.os }}" = windows-latest ]; then
+            bin="$out/cairnex.exe"
+            asset="cairnex-${{ matrix.target }}.zip"
+          else
+            bin="$out/cairnex"
+            asset="cairnex-${{ matrix.target }}.tar.gz"
+          fi
+          size=$(( $(wc -c < "$bin") / 1048576 ))
+          echo "binary size: ${size} MB (budget 50 MB)"
+          [ "$size" -lt 50 ]
+          if [ "${{ matrix.os }}" = windows-latest ]; then
+            7z a "dist/$asset" "./$bin" >/dev/null
+          else
+            tar -czf "dist/$asset" -C "$out" cairnex
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum cairnex-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "${GITHUB_REF_NAME}" cairnex-* SHA256SUMS \
+            --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --generate-notes
+
+  docker:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: x86_64-unknown-linux-musl
+          path: dist
+      - name: Build and push the image (linux/amd64)
+        run: |
+          set -euo pipefail
+          tar -xzf dist/cairnex-x86_64-unknown-linux-musl.tar.gz -C .
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -t "$image:${GITHUB_REF_NAME}" -t "$image:latest" .
+          size=$(docker image inspect "$image:latest" --format '{{.Size}}')
+          echo "image size: $(( size / 1048576 )) MB (target 80 MB)"
+          docker run --rm -e CAIRNEX_DEV=1 -p 127.0.0.1:4318:4318 -d --name smoke "$image:latest"
+          for _ in $(seq 1 50); do curl -fs http://127.0.0.1:4318/healthz >/dev/null && break; sleep 0.2; done
+          curl -fs http://127.0.0.1:4318/healthz
+          docker rm -f smoke
+          docker push "$image:${GITHUB_REF_NAME}"
+          docker push "$image:latest"

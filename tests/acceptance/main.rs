@@ -15,6 +15,7 @@ use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
 use serde_json::{json, Value as Json};
 
+mod dev;
 mod signals;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);

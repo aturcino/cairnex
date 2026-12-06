@@ -1,6 +1,6 @@
 # SPEC-004: The Five-Minute Experience
 
-Status: PROPOSAL (needs human approval; no code until approved)
+Status: APPROVED (human, Iteration 3); open questions use the suggested answers
 Depends on: SPEC-000 (C1, C3, C8), SPEC-001, SPEC-002, SPEC-003
 
 ## Goal
@@ -137,3 +137,32 @@ Linux, macOS, or Windows, or with Docker.
   (Suggest checksums now, signatures in the launch iteration.)
 - CI is currently red because the repository is SHA-256 (checkout fails).
   Must this be fixed before the release workflow is built? (Suggest yes.)
+
+### Iteration 3 outcome (for human confirmation)
+
+Built: `cairnex dev [--demo]`, `install.sh`, `install.ps1`, `Dockerfile`,
+`examples/python-app`, `docs/five-minutes.md`, the C8 bans in `deny.toml`, the
+no-network check, a release workflow, and extra CI jobs.
+
+Decisions the spec left open or that I had to interpret:
+- Section 10 says the image requires a key "unless `CAIRNEX_DEV=1`", but
+  SPEC-001 section 8 forbids a keyless public bind. Resolution: with
+  `CAIRNEX_DEV=1` and no key, the binary generates a random key and prints it
+  once. The server is never keyless on a public address.
+- `--demo` seeding is skipped if `.demo-seeded` exists in the data directory,
+  so restarting does not duplicate demo data.
+- The Docker image is linux/amd64 only for now.
+- The Python sample app emits logs through the SDK's Logs API directly,
+  because the newest `opentelemetry-sdk` (1.46) no longer ships the logging
+  handler.
+
+Verified on Windows 11 only: unit and acceptance tests (T1, T2, T3, T5 key
+generation), `install.sh` and `install.ps1` against a fake release (T4), the
+sample app against `cairnex dev` with a real OpenTelemetry SDK (T6), and the
+walkthrough commands (T7, 3 s).
+
+NOT verified here (no Linux, no Docker, no CI, no tagged release): the
+no-network job (T8 runtime half), the `cargo deny` bans (the dependency tree
+was checked by hand: no HTTP or TLS client crates), the release workflow,
+musl/zig static builds and their size (T9 for non-Windows targets), the Docker
+image (T5 image half), and the human walkthrough (T10).

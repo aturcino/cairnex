@@ -1,12 +1,13 @@
 use std::process::ExitCode;
 
-use cairnex::config::{Config, Parsed, HELP};
+use cairnex::config::{Config, Env, Parsed, HELP};
 
 fn main() -> ExitCode {
-    let parsed = Config::parse(
-        std::env::args().skip(1),
-        std::env::var("CAIRNEX_API_KEY").ok(),
-    );
+    let env = Env {
+        api_key: std::env::var("CAIRNEX_API_KEY").ok(),
+        dev: std::env::var("CAIRNEX_DEV").is_ok_and(|v| v == "1"),
+    };
+    let parsed = Config::parse(std::env::args().skip(1), env);
     let cfg = match parsed {
         Ok(Parsed::Run(cfg)) => *cfg,
         Ok(Parsed::Help) => {

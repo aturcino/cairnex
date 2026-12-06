@@ -458,6 +458,7 @@ dependencies = [
  "bytes",
  "datafusion",
  "flate2",
+ "getrandom 0.4.3",
  "opentelemetry-proto",
  "prost",
  "reqwest",

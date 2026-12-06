@@ -16,6 +16,22 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
+# SPEC-000 C8 / SPEC-004 section 15: the binary must not be able to phone home,
+# so no HTTP or TLS client crates in its dependency tree. Test-only
+# dependencies are exempt: CI runs `cargo deny --exclude-dev check bans`.
+deny = [
+  { crate = "reqwest" },
+  { crate = "ureq" },
+  { crate = "isahc" },
+  { crate = "attohttpc" },
+  { crate = "surf" },
+  { crate = "curl" },
+  { crate = "hyper-tls" },
+  { crate = "hyper-rustls" },
+  { crate = "native-tls" },
+  { crate = "openssl" },
+  { crate = "rustls" },
+]
 
 [sources]
 unknown-registry = "deny"

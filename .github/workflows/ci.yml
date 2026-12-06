@@ -14,4 +14,37 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
       - run: bash scripts/check_no_gating.sh   # SPEC-000 C5
-      - uses: EmbarkStudios/cargo-deny-action@v2   # SPEC-000 C6
+      - uses: EmbarkStudios/cargo-deny-action@v2   # SPEC-000 C6 (licenses, all deps)
+      - uses: EmbarkStudios/cargo-deny-action@v2   # SPEC-000 C8 / SPEC-004 §15 (no HTTP/TLS clients in the binary)
+        with:
+          arguments: --exclude-dev
+          command: check bans
+
+  # SPEC-004: the five-minute experience, checked against a release build.
+  experience:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Budgets (C3, C4)
+        run: |
+          BIN=target/release/cairnex bash bench/binary_size.sh
+          BIN=target/release/cairnex bash bench/startup_time.sh
+      - name: Installer (T4)
+        run: bash tests/install/test_install.sh
+      - name: Walkthrough commands (T7)
+        run: BIN=target/release/cairnex bash scripts/check_walkthrough.sh
+      - name: Sample app (T6)
+        run: BIN=target/release/cairnex bash tests/examples/test_python_app.sh
+      - name: No phone home (T8, C8)
+        run: BIN=target/release/cairnex bash scripts/check_no_network.sh
+
+  installer-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.ps1 (T4)
+        shell: pwsh
+        run: ./tests/install/test_install.ps1
