@@ -83,9 +83,10 @@ Linux, macOS, or Windows, or with Docker.
 
 ### No phone home (C8)
 
-15. `deny.toml` bans HTTP/TLS client crates (for example `reqwest`, `hyper-tls`,
-    `rustls`) from the normal dependency tree of the `cairnex` binary. Test
-    dependencies are exempt.
+15. `deny.toml` bans HTTP client crates (for example `reqwest`, `hyper-tls`,
+    `hyper-rustls`, `native-tls`, `openssl`) from the normal dependency tree of
+    the `cairnex` binary. Server-side TLS (`rustls`, `tokio-rustls`) is allowed
+    by SPEC-005. Test dependencies are exempt.
 16. A CI job runs the release binary in `dev --demo` mode with outbound
     networking blocked and verifies it reaches ready and serves the UI.
 

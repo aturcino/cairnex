@@ -17,7 +17,8 @@ allow = [
 [bans]
 multiple-versions = "warn"
 # SPEC-000 C8 / SPEC-004 section 15: the binary must not be able to phone home,
-# so no HTTP or TLS client crates in its dependency tree. Test-only
+# so no HTTP client crates in its dependency tree. Server-side TLS (rustls) is
+# allowed by SPEC-005; the runtime no-network job is the proof for C8. Test-only
 # dependencies are exempt: CI runs `cargo deny --exclude-dev check bans`.
 deny = [
   { crate = "reqwest" },
@@ -30,7 +31,6 @@ deny = [
   { crate = "hyper-rustls" },
   { crate = "native-tls" },
   { crate = "openssl" },
-  { crate = "rustls" },
 ]
 
 [sources]

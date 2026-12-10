@@ -92,3 +92,4 @@ metrics. Any OpenTelemetry SDK or Collector works the same way: point
 - `cairnex --help` lists every option (retention, memory limits, ports).
 - To accept data from other machines, run `cairnex --listen 0.0.0.0:4318
   --api-key YOUR_KEY`. Cairnex refuses to listen publicly without a key.
+  See [security.md](security.md) for named keys, roles, TLS, and the audit log.

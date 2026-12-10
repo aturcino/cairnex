@@ -59,8 +59,9 @@ Point an SDK at it with `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`
 share port `4318`.
 
 By default Cairnex listens on localhost only. Binding to a public address
-requires an API key (`--api-key` or `CAIRNEX_API_KEY`); without one it refuses
-to start. Run `cairnex --help` for all options (retention, memory limits, ...).
+requires an API key (`--api-key`, `CAIRNEX_API_KEY`, or `cairnex keys create`);
+without one it refuses to start. Keys, roles, TLS, and an audit log are built
+in: see [docs/security.md](docs/security.md). Run `cairnex --help` for all options (retention, memory limits, ...).
 
 Query from the command line:
 

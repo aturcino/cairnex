@@ -16,6 +16,7 @@ use prost::Message;
 use serde_json::{json, Value as Json};
 
 mod dev;
+mod security;
 mod signals;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -44,12 +45,20 @@ struct Server {
 }
 
 impl Server {
-    async fn start(args: &[&str]) -> Server {
-        let dir = std::env::temp_dir().join(format!(
+    fn new_dir() -> PathBuf {
+        std::env::temp_dir().join(format!(
             "cairnex-test-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::SeqCst)
-        ));
+        ))
+    }
+
+    async fn start(args: &[&str]) -> Server {
+        Server::start_in(Server::new_dir(), args).await
+    }
+
+    /// Start on an existing data directory (SPEC-005 tests create keys first).
+    async fn start_in(dir: PathBuf, args: &[&str]) -> Server {
         let (hp, gp) = (free_port(), free_port());
         let mut all: Vec<String> = vec![
             "--listen".into(),

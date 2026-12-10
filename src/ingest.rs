@@ -19,7 +19,9 @@ use serde::de::DeserializeOwned;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tonic::{Request, Response, Status};
 
+use crate::auth::{Action, Denied, Security};
 use crate::convert;
+use crate::net::PeerInfo;
 use crate::storage::{Batch, Storage};
 
 /// In-memory bytes charged per wire byte (decoded records are larger).
@@ -28,7 +30,6 @@ const QUEUE_DEPTH: usize = 256;
 
 #[derive(Debug, PartialEq)]
 pub enum IngestError {
-    Unauthorized,
     /// Storage is slow or full, or the memory cap is reached (SPEC-001 §6, §7).
     Backpressure,
     TooLarge,
@@ -78,7 +79,6 @@ pub struct Ingest {
     inflight: Arc<Semaphore>,
     max_inflight: usize,
     storage: Arc<dyn Storage>,
-    api_key: Option<String>,
 }
 
 impl Ingest {
@@ -87,7 +87,6 @@ impl Ingest {
     pub fn new(
         storage: Arc<dyn Storage>,
         max_inflight_bytes: usize,
-        api_key: Option<String>,
     ) -> (Arc<Self>, impl std::future::Future<Output = ()>) {
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE_DEPTH);
         let writer_storage = storage.clone();
@@ -104,19 +103,8 @@ impl Ingest {
             inflight: Arc::new(Semaphore::new(max)),
             max_inflight: max,
             storage,
-            api_key,
         });
         (ingest, writer)
-    }
-
-    /// Check the API key (SPEC-001 "basic API key check"). `presented` is the
-    /// bearer token or `x-api-key` value from the request, if any.
-    pub fn authorize(&self, presented: Option<&str>) -> Result<(), IngestError> {
-        match (&self.api_key, presented) {
-            (None, _) => Ok(()),
-            (Some(want), Some(got)) if ct_eq(want.as_bytes(), got.as_bytes()) => Ok(()),
-            _ => Err(IngestError::Unauthorized),
-        }
     }
 
     /// Reserve memory for `wire_bytes` of incoming payload, or push back.
@@ -158,24 +146,26 @@ impl Ingest {
     }
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 fn status(e: IngestError) -> Status {
     match e {
-        IngestError::Unauthorized => Status::unauthenticated("missing or invalid API key"),
         IngestError::Backpressure => Status::resource_exhausted("ingest is saturated, retry later"),
         IngestError::TooLarge => Status::resource_exhausted("request too large"),
         IngestError::Malformed(m) => Status::invalid_argument(m),
     }
 }
 
+/// Map a refused request to its gRPC status (SPEC-005 §5, §6, §23).
+pub fn denied_status(d: Denied) -> Status {
+    match d {
+        Denied::Unauthenticated => Status::unauthenticated("missing or invalid API key"),
+        Denied::Forbidden => Status::permission_denied("this key's role does not allow ingest"),
+        Denied::RateLimited => Status::resource_exhausted("too many failed attempts, retry later"),
+        Denied::AuditDown => Status::unavailable("the audit log is not writable"),
+    }
+}
+
 /// Shared body of every gRPC `Export` method (SPEC-001 §3, SPEC-003 §1).
-fn export<R: OtlpRequest>(ingest: &Ingest, request: Request<R>) -> Result<(), Status> {
+fn export<R: OtlpRequest>(grpc: &Grpc, request: Request<R>) -> Result<(), Status> {
     let md = request.metadata();
     let presented = md
         .get("x-api-key")
@@ -185,15 +175,28 @@ fn export<R: OtlpRequest>(ingest: &Ingest, request: Request<R>) -> Result<(), St
                 .and_then(|v| v.to_str().ok())
                 .map(|v| v.strip_prefix("Bearer ").unwrap_or(v))
         });
-    ingest.authorize(presented).map_err(status)?;
+    let peer = request
+        .extensions()
+        .get::<PeerInfo>()
+        .and_then(|p| p.0)
+        .map(|a| a.ip());
+    let who = grpc
+        .security
+        .check(presented, peer, Action::Ingest)
+        .map_err(denied_status)?;
     let req = request.into_inner();
-    let reservation = ingest.reserve(req.encoded_len()).map_err(status)?;
-    ingest.submit(req, reservation).map_err(status)?;
+    let reservation = grpc.ingest.reserve(req.encoded_len()).map_err(status)?;
+    let n = grpc.ingest.submit(req, reservation).map_err(status)?;
+    grpc.security.audit.note_ingest(&who.name, n);
     Ok(())
 }
 
 /// OTLP/gRPC services, one struct for all three signals.
-pub struct Grpc(pub Arc<Ingest>);
+#[derive(Clone)]
+pub struct Grpc {
+    pub ingest: Arc<Ingest>,
+    pub security: Arc<Security>,
+}
 
 #[tonic::async_trait]
 impl LogsService for Grpc {
@@ -201,7 +204,7 @@ impl LogsService for Grpc {
         &self,
         request: Request<ExportLogsServiceRequest>,
     ) -> Result<Response<ExportLogsServiceResponse>, Status> {
-        export(&self.0, request)?;
+        export(self, request)?;
         Ok(Response::new(ExportLogsServiceResponse {
             partial_success: None,
         }))
@@ -214,7 +217,7 @@ impl TraceService for Grpc {
         &self,
         request: Request<ExportTraceServiceRequest>,
     ) -> Result<Response<ExportTraceServiceResponse>, Status> {
-        export(&self.0, request)?;
+        export(self, request)?;
         Ok(Response::new(ExportTraceServiceResponse {
             partial_success: None,
         }))
@@ -227,7 +230,7 @@ impl MetricsService for Grpc {
         &self,
         request: Request<ExportMetricsServiceRequest>,
     ) -> Result<Response<ExportMetricsServiceResponse>, Status> {
-        export(&self.0, request)?;
+        export(self, request)?;
         Ok(Response::new(ExportMetricsServiceResponse {
             partial_success: None,
         }))

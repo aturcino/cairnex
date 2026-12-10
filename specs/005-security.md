@@ -1,6 +1,6 @@
 # SPEC-005: Security Included
 
-Status: PROPOSED (needs human approval)
+Status: APPROVED (human approved; open-question suggestions accepted)
 Depends on: SPEC-000 (C2, C3, C4, C5, C8), SPEC-001, SPEC-002, SPEC-003, SPEC-004
 
 ## Goal
@@ -175,21 +175,16 @@ inside every SPEC-000 budget (SPEC-000 C5). `cairnex dev` stays zero-config.
 - SHA-256 only (no slow password hash): keys are 256-bit random secrets, not
   human passwords, so brute force is not a concern.
 
-## Open questions
+## Decisions (human, from the open questions)
 
-- Are three fixed roles enough for v0.1, or is a per-key table allow-list
-  needed? (Suggest fixed roles now.)
-- Should the first-run experience on a public bind print a generated admin key
-  (like the Docker dev path) or refuse and require `keys create`? (Suggest
-  refuse and require an explicit key; `CAIRNEX_DEV=1` keeps generating one.)
-- Is the rustls change to SPEC-004 §15 acceptable? (Suggest yes, with the
-  runtime no-network check as the proof.)
-- `ring` or `aws-lc-rs` as the crypto provider? (Suggest whichever is smaller
-  after measuring; `ring` expected.)
-- Audit retention default of 90 days and a 5% disk share: right numbers?
-- Should queries be logged with full SQL text? (Suggest yes; SQL can contain
-  sensitive literals, so document it and allow `--audit-redact-sql` later.)
-- Fail closed on audit write errors for queries and key management (§23):
-  acceptable, or should it only warn? (Suggest fail closed.)
-- Rate limit numbers for §6 (suggest 10 failures per minute per peer, table
-  capped at 10,000 peers).
+- Three fixed roles for v0.1; no per-key table allow-list.
+- A public bind with no key is refused; `CAIRNEX_DEV=1` keeps generating one.
+- SPEC-004 §15 and `deny.toml` no longer ban `rustls`; every HTTP client crate
+  stays banned, and the runtime no-network job (SPEC-004 §16) is the C8 proof.
+- Crypto provider: `ring` (measure the size delta, T13).
+- Audit retention 90 days, 5% disk share.
+- Queries are logged with full SQL text (documented; redaction is later).
+- Fail closed on audit write errors for queries and key management (§23).
+- Rate limit: 10 failures per minute per peer, table capped at 10,000 peers.
+- The UI HTML shell (`GET /`) and `/healthz` carry no data and need no key; the
+  UI sends the key it is given with each API call.

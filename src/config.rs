@@ -15,7 +15,10 @@ OPTIONS:
     --listen <addr>            HTTP address: OTLP/HTTP, query API, UI [127.0.0.1:4318]
     --grpc-listen <addr>       OTLP/gRPC address                      [127.0.0.1:4317]
     --data-dir <path>          Data directory                         [./data]
-    --api-key <key>            Require this API key (or set CAIRNEX_API_KEY)
+    --api-key <key>            Bootstrap admin key (or set CAIRNEX_API_KEY); see `cairnex keys`
+    --tls-cert <pem>           Serve HTTP and gRPC over TLS (or CAIRNEX_TLS_CERT)
+    --tls-key <pem>            Private key for --tls-cert (or CAIRNEX_TLS_KEY)
+    --audit-retention <dur>    Keep audit log files this long         [90d]
     --retention <dur>          Keep data this long, e.g. 30s, 10m, 7d [7d]
     --max-disk <size>          Refuse new data above this, e.g. 10GB  [10GB]
     --max-inflight <size>      Memory cap for in-flight ingest        [64MB]
@@ -28,8 +31,17 @@ OPTIONS:
     -h, --help                 Print this help
     -V, --version              Print the version
 
-Binding to a non-loopback address requires an API key. With CAIRNEX_DEV=1 and
-no key, a random key is generated and printed once (used by the Docker image).
+SECURITY COMMANDS (offline, they work on --data-dir [./data]):
+    cairnex keys create --name <n> --role <ingest|read|admin> [--expires <dur>]
+    cairnex keys list
+    cairnex keys revoke <name>
+    cairnex audit verify               Check the audit log's hash chain
+    cairnex tls self-signed --out <dir>   Local-only test certificate
+
+Binding to a non-loopback address requires an API key (--api-key or a key made
+with `cairnex keys create`). With CAIRNEX_DEV=1 and no key, a random admin key
+is generated and printed once (used by the Docker image). Once any key exists,
+every request needs one, on loopback too.
 ";
 
 #[derive(Debug, Clone)]
@@ -38,6 +50,9 @@ pub struct Config {
     pub grpc_addr: SocketAddr,
     pub data_dir: PathBuf,
     pub api_key: Option<String>,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub audit_retention: Duration,
     pub retention: Duration,
     pub max_disk_bytes: u64,
     pub max_inflight_bytes: usize,
@@ -61,6 +76,9 @@ pub struct Env {
     pub api_key: Option<String>,
     /// `CAIRNEX_DEV=1`.
     pub dev: bool,
+    /// `CAIRNEX_TLS_CERT` / `CAIRNEX_TLS_KEY`.
+    pub tls_cert: Option<String>,
+    pub tls_key: Option<String>,
 }
 
 #[derive(Debug)]
@@ -77,6 +95,9 @@ impl Default for Config {
             grpc_addr: "127.0.0.1:4317".parse().expect("valid default"),
             data_dir: PathBuf::from("./data"),
             api_key: None,
+            tls_cert: None,
+            tls_key: None,
+            audit_retention: Duration::from_secs(90 * 86_400),
             retention: Duration::from_secs(7 * 86_400),
             max_disk_bytes: 10 << 30,
             max_inflight_bytes: 64 << 20,
@@ -156,6 +177,9 @@ impl Config {
                 "--grpc-listen" => cfg.grpc_addr = parse_addr(&value()?)?,
                 "--data-dir" => cfg.data_dir = PathBuf::from(value()?),
                 "--api-key" => cfg.api_key = Some(value()?),
+                "--tls-cert" => cfg.tls_cert = Some(PathBuf::from(value()?)),
+                "--tls-key" => cfg.tls_key = Some(PathBuf::from(value()?)),
+                "--audit-retention" => cfg.audit_retention = parse_duration(&value()?)?,
                 "--retention" => cfg.retention = parse_duration(&value()?)?,
                 "--max-disk" => cfg.max_disk_bytes = parse_size(&value()?)?,
                 "--max-inflight" => cfg.max_inflight_bytes = parse_size(&value()?)? as usize,
@@ -175,6 +199,12 @@ impl Config {
         }
         if cfg.api_key.is_none() {
             cfg.api_key = env.api_key;
+        }
+        if cfg.tls_cert.is_none() {
+            cfg.tls_cert = env.tls_cert.filter(|v| !v.is_empty()).map(PathBuf::from);
+        }
+        if cfg.tls_key.is_none() {
+            cfg.tls_key = env.tls_key.filter(|v| !v.is_empty()).map(PathBuf::from);
         }
         if cfg.api_key.as_deref() == Some("") {
             cfg.api_key = None;
@@ -205,7 +235,20 @@ impl Config {
                 }
             }
         }
-        if self.api_key.is_none() {
+        match (&self.tls_cert, &self.tls_key) {
+            (Some(_), None) => {
+                return Err("--tls-cert needs --tls-key (the private key file) too".into())
+            }
+            (None, Some(_)) => {
+                return Err("--tls-key needs --tls-cert (the certificate file) too".into())
+            }
+            _ => {}
+        }
+        // SPEC-005 section 8: a public bind needs at least one key, bootstrap
+        // or stored. An unreadable key file counts as "has keys" (fail safe).
+        let has_keys = self.api_key.is_some()
+            || crate::keys::load(&self.data_dir).map_or(true, |k| !k.is_empty());
+        if !has_keys {
             for (name, addr) in [
                 ("--listen", self.http_addr),
                 ("--grpc-listen", self.grpc_addr),
@@ -213,7 +256,7 @@ impl Config {
                 if !addr.ip().is_loopback() {
                     return Err(format!(
                         "refusing to listen on non-local address {addr} ({name}) without an API key; \
-                         set --api-key or CAIRNEX_API_KEY, or bind to 127.0.0.1"
+                         run `cairnex keys create --name <n> --role admin`, or set --api-key / CAIRNEX_API_KEY, or bind to 127.0.0.1"
                     ));
                 }
             }
@@ -254,7 +297,7 @@ mod tests {
         assert!(parse(&["--listen", "0.0.0.0:4318", "--api-key", "k"]).is_ok());
         let env = Env {
             api_key: Some("k".into()),
-            dev: false,
+            ..Env::default()
         };
         assert!(Config::parse(
             ["--grpc-listen".to_string(), "0.0.0.0:4317".to_string()],
@@ -280,6 +323,7 @@ mod tests {
         let env = Env {
             api_key: None,
             dev: true,
+            ..Env::default()
         };
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let Ok(Parsed::Run(c)) = Config::parse(args(&["--listen", "0.0.0.0:4318"]), env.clone())
@@ -293,6 +337,24 @@ mod tests {
         };
         assert!(!c.generated_key && c.api_key.is_none());
         assert!(parse(&["--listen", "0.0.0.0:4318"]).is_err());
+    }
+
+    #[test]
+    fn tls_flags_come_as_a_pair_naming_the_missing_one() {
+        let e = parse(&["--tls-cert", "c.pem"]).unwrap_err();
+        assert!(e.contains("--tls-key"), "{e}");
+        let e = parse(&["--tls-key", "k.pem"]).unwrap_err();
+        assert!(e.contains("--tls-cert"), "{e}");
+        assert!(parse(&["--tls-cert", "c.pem", "--tls-key", "k.pem"]).is_ok());
+        let env = Env {
+            tls_cert: Some("c.pem".into()),
+            tls_key: Some("k.pem".into()),
+            ..Env::default()
+        };
+        let Ok(Parsed::Run(c)) = Config::parse(std::iter::empty(), env) else {
+            panic!()
+        };
+        assert!(c.tls_cert.is_some() && c.tls_key.is_some());
     }
 
     #[test]
